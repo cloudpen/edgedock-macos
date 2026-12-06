@@ -1,0 +1,369 @@
+import AppKit
+
+/// 网格面板里的一项内容。
+struct GridEntry {
+    let name: String
+    let icon: NSImage
+    let url: URL
+}
+
+/// 文件夹内容的图标网格：7 列，大图标在上、名称在下，点击回调。
+final class IconGridView: NSView {
+
+    static let columns = 7
+    static let cellWidth: CGFloat = 126
+    static let cellHeight: CGFloat = 118
+    static let iconSize: CGFloat = 72
+
+    var entries: [GridEntry] = [] {
+        didSet {
+            hoveredIndex = nil
+            needsDisplay = true
+        }
+    }
+
+    var emptyMessage: String = "没有内容" {
+        didSet { needsDisplay = true }
+    }
+
+    var onOpen: ((URL) -> Void)?
+    /// 右键某项，回传索引与事件（供弹出上下文菜单）。
+    var onRightClick: ((Int, NSEvent) -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    private var hoveredIndex: Int?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.activeAlways, .inVisibleRect, .mouseMoved, .mouseEnteredAndExited],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    private func cellRect(at index: Int) -> CGRect {
+        let column = index % Self.columns
+        let row = index / Self.columns
+        return CGRect(
+            x: CGFloat(column) * Self.cellWidth,
+            y: CGFloat(row) * Self.cellHeight,
+            width: Self.cellWidth,
+            height: Self.cellHeight
+        )
+    }
+
+    private func index(at point: NSPoint) -> Int? {
+        guard !entries.isEmpty else { return nil }
+        for index in entries.indices where cellRect(at: index).contains(point) {
+            return index
+        }
+        return nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !entries.isEmpty else {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
+            paragraph.lineBreakMode = .byWordWrapping
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 13),
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: paragraph
+            ]
+            let textRect = CGRect(
+                x: 40,
+                y: bounds.midY - 30,
+                width: bounds.width - 80,
+                height: 60
+            )
+            (emptyMessage as NSString).draw(in: textRect, withAttributes: attributes)
+            return
+        }
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byTruncatingMiddle
+        let labelAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor.labelColor.withAlphaComponent(0.85),
+            .paragraphStyle: paragraph
+        ]
+
+        for (index, entry) in entries.enumerated() {
+            let cell = cellRect(at: index)
+
+            if hoveredIndex == index {
+                let highlight = NSBezierPath(
+                    roundedRect: cell.insetBy(dx: 5, dy: 5),
+                    xRadius: 12,
+                    yRadius: 12
+                )
+                NSColor.labelColor.withAlphaComponent(0.07).setFill()
+                highlight.fill()
+            }
+
+            let size = Self.iconSize
+            let iconRect = CGRect(
+                x: cell.midX - size / 2,
+                y: cell.minY + 10,
+                width: size,
+                height: size
+            )
+            entry.icon.draw(in: iconRect)
+
+            let labelRect = CGRect(
+                x: cell.minX + 6,
+                y: cell.minY + 10 + size + 8,
+                width: cell.width - 12,
+                height: 16
+            )
+            (entry.name as NSString).draw(in: labelRect, withAttributes: labelAttributes)
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let newIndex = index(at: point)
+        if newIndex != hoveredIndex {
+            hoveredIndex = newIndex
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoveredIndex = nil
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let index = index(at: point), index < entries.count else { return }
+        onOpen?(entries[index].url)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let index = index(at: point), index < entries.count else { return }
+        onRightClick?(index, event)
+    }
+}
+
+/// 文件夹堆叠面板：贴边弹出，白色圆角大面板，顶部居中标题，网格浏览。
+/// 视觉参照系统 Dock 的文件夹堆叠窗口。
+final class IconGridPanel {
+
+    let panel: NSPanel
+    private let effectView: NSVisualEffectView
+    private let scrollView: NSScrollView
+    private let gridView: IconGridView
+    private let titleLabel: NSTextField
+    private var outsideMonitor: Any?
+
+    private let sidePadding: CGFloat = 30
+    private let headerHeight: CGFloat = 52
+    private let bottomPadding: CGFloat = 22
+    private let maxVisibleRows = 5
+
+    private(set) var isVisible = false
+
+    init() {
+        let contentWidth = IconGridView.cellWidth * CGFloat(IconGridView.columns)
+        let width = contentWidth + sidePadding * 2
+        let height = headerHeight + CGFloat(maxVisibleRows) * IconGridView.cellHeight + bottomPadding
+
+        panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 2)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.animationBehavior = .none
+
+        effectView = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        effectView.material = .popover
+        effectView.blendingMode = .behindWindow
+        effectView.state = .active
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = 20
+        effectView.layer?.masksToBounds = true
+        effectView.autoresizingMask = [.width, .height]
+        panel.contentView = effectView
+
+        // 面板与背后窗口同为浅色时容易糊在一起，加一条极淡的描边区分层次
+        effectView.layer?.borderWidth = 1
+        effectView.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.55).cgColor
+
+        gridView = IconGridView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: IconGridView.cellHeight))
+        gridView.wantsLayer = true
+
+        scrollView = NSScrollView(frame: NSRect(
+            x: sidePadding,
+            y: bottomPadding,
+            width: contentWidth,
+            height: CGFloat(maxVisibleRows) * IconGridView.cellHeight
+        ))
+        scrollView.drawsBackground = false
+        // 系统堆叠窗口不显示滚动条，内容超出时可继续用滚轮/触控板滚动
+        scrollView.hasVerticalScroller = false
+        scrollView.scrollerStyle = .overlay
+        scrollView.horizontalScrollElasticity = .none
+        scrollView.documentView = gridView
+        effectView.addSubview(scrollView)
+
+        titleLabel = NSTextField(labelWithString: "")
+        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        titleLabel.textColor = .labelColor
+        titleLabel.alignment = .center
+        titleLabel.isSelectable = false
+        let titleClick = NSClickGestureRecognizer(target: self, action: #selector(titleClicked))
+        titleLabel.addGestureRecognizer(titleClick)
+        effectView.addSubview(titleLabel)
+
+        gridView.onOpen = { [weak self] url in
+            guard let self else { return }
+            if let handler = self.onItemOpen {
+                handler(url)
+            } else {
+                NSWorkspace.shared.open(url)
+                self.hide()
+            }
+        }
+    }
+
+    var frame: NSRect { panel.frame }
+
+    /// 弹出上下文菜单用的宿主视图。
+    var hostView: NSView { effectView }
+
+    /// 供应用面板接管右键菜单：设置网格项右键回调。
+    var onItemRightClick: ((Int, NSEvent) -> Void)? {
+        get { gridView.onRightClick }
+        set { gridView.onRightClick = newValue }
+    }
+
+    /// 网格项点击回调。默认用 Finder 打开 URL；应用面板接管为「进文件夹 / 启动应用」。
+    var onItemOpen: ((URL) -> Void)?
+    /// 标题栏点击回调（应用面板用它返回上级）。
+    var onTitleClick: (() -> Void)?
+
+    @objc private func titleClicked() {
+        onTitleClick?()
+    }
+
+    /// 当前面板的锚点矩形，供子面板（文件夹内容）定位。
+    private(set) var anchor: NSRect = .zero
+    private(set) var edge: Settings.Edge = .left
+
+    func contains(_ point: NSPoint) -> Bool {
+        isVisible && panel.frame.contains(point)
+    }
+
+    // MARK: - 展示
+
+    func show(
+        anchor: NSRect,
+        edge: Settings.Edge,
+        title: String?,
+        entries: [GridEntry],
+        emptyMessage: String
+    ) {
+        gridView.emptyMessage = emptyMessage
+        gridView.entries = entries
+        self.anchor = anchor
+        self.edge = edge
+
+        let columns = IconGridView.columns
+        let cellWidth = IconGridView.cellWidth
+        let cellHeight = IconGridView.cellHeight
+        let contentWidth = cellWidth * CGFloat(columns)
+
+        let totalRows = max(1, Int(ceil(Double(entries.count) / Double(columns))))
+        let visibleRows = min(maxVisibleRows, max(1, totalRows))
+        gridView.frame = NSRect(
+            x: 0,
+            y: 0,
+            width: contentWidth,
+            height: CGFloat(totalRows) * cellHeight
+        )
+
+        let panelWidth = contentWidth + sidePadding * 2
+        let panelHeight = headerHeight + CGFloat(visibleRows) * cellHeight + bottomPadding
+        panel.setContentSize(NSSize(width: panelWidth, height: panelHeight))
+
+        // 面板从下往上排：网格在下，标题在上
+        scrollView.frame = NSRect(
+            x: sidePadding,
+            y: bottomPadding,
+            width: contentWidth,
+            height: CGFloat(visibleRows) * cellHeight
+        )
+
+        titleLabel.isHidden = title == nil
+        if let title = title {
+            titleLabel.stringValue = title
+            titleLabel.frame = NSRect(
+                x: sidePadding,
+                y: panelHeight - headerHeight + 16,
+                width: contentWidth,
+                height: 20
+            )
+        }
+
+        let screen = NSScreen.screens.first { $0.frame.intersects(anchor) } ?? NSScreen.main ?? NSScreen.screens[0]
+        let visible = screen.visibleFrame
+        var origin: NSPoint
+        switch edge {
+        case .bottom:
+            // 与系统堆叠一致：贴着图标上方弹出，尽量不盖住 Dock
+            origin = NSPoint(x: anchor.midX - panelWidth / 2, y: anchor.maxY + 10)
+        case .left:
+            origin = NSPoint(x: anchor.maxX + 10, y: anchor.midY - panelHeight / 2)
+        case .right:
+            origin = NSPoint(x: anchor.minX - panelWidth - 10, y: anchor.midY - panelHeight / 2)
+        }
+        origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - panelWidth - 8)
+        origin.y = min(max(origin.y, visible.minY + 8), visible.maxY - panelHeight - 8)
+        panel.setFrameOrigin(origin)
+
+        panel.orderFront(nil)
+        isVisible = true
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        startOutsideMonitor()
+    }
+
+    func hide() {
+        guard isVisible else { return }
+        isVisible = false
+        panel.orderOut(nil)
+        stopOutsideMonitor()
+    }
+
+    // MARK: - 点击外部收起
+
+    private func startOutsideMonitor() {
+        stopOutsideMonitor()
+        outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            self?.hide()
+        }
+    }
+
+    private func stopOutsideMonitor() {
+        if let monitor = outsideMonitor {
+            NSEvent.removeMonitor(monitor)
+            outsideMonitor = nil
+        }
+    }
+}
