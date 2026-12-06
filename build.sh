@@ -55,7 +55,17 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-echo "[4/4] Signing (ad-hoc) ..."
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+echo "[4/4] Signing (fixed identity) ..."
+# 使用固定自签名证书，使 TCC（辅助功能等）授权的 code requirement 稳定：
+# 代码变更后重新签名不会改变签名身份，授权长期有效，无需每次重勾。
+# 证书由 tools/make-signing-cert.sh 生成并导入钥匙串、设为信任。
+SIGN_ID="EdgeDock Signing"
+if security find-identity -v -p codesigning 2>/dev/null | grep -q "\"$SIGN_ID\""; then
+    codesign --force --deep --sign "$SIGN_ID" "$APP"
+    echo "signed with: $SIGN_ID"
+else
+    echo "WARN: 未找到签名身份 '$SIGN_ID'，回退 ad-hoc（授权可能失效）" >&2
+    codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+fi
 
 echo "OK -> $APP"

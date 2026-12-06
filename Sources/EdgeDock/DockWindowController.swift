@@ -449,8 +449,17 @@ final class DockWindowController: NSWindowController {
         dockView.syncMouseLocation()
     }
 
-    /// 供窗口避让模块读取面板当前占用的屏幕矩形。
-    var panelScreenFrame: NSRect? { window?.frame }
+    /// 供窗口避让模块读取面板占用的屏幕矩形。
+    ///
+    /// 必须返回「可见状态下应处的屏内矩形」，不能用 window.frame：
+    /// 面板让位收起时 hideNow 会把窗口 setFrame 推到屏外再 orderOut，
+    /// 若把屏外坐标交给避让模块，它会判定「窗口与面板无交集」而停止避让；
+    /// 窗口继续盖在面板位置，coverage 又持续判定被覆盖，面板再也回不来——
+    /// 表现为多次最大化后面板永久消失。
+    var panelScreenFrame: NSRect? {
+        guard let window else { return nil }
+        return frame(forVisible: true, size: window.frame.size, screen: targetScreen())
+    }
 
     // MARK: - Coverage
 
@@ -527,6 +536,27 @@ final class DockWindowController: NSWindowController {
         }
     }
 
+    /// 该窗口是否属于「会被避让模块收进内沿的普通最大化窗口」。
+    /// 判据与 WindowAvoidance.isMaximized 保持一致：贴合 visibleFrame 且不等于整屏。
+    /// 这类窗口交给避让模块处理，coverage 不再把它算作覆盖，避免与避让打架。
+    private func isAvoidableMaximized(_ frame: CGRect) -> Bool {
+        guard Settings.shared.mode == .panel, Settings.shared.avoidMaximized else { return false }
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(
+            NSPoint(x: frame.midX, y: frame.midY), $0.frame, false
+        ) }) else { return false }
+        let visible = screen.visibleFrame
+        let full = screen.frame
+        let matchesVisible = abs(frame.minX - visible.minX) <= 6 &&
+            abs(frame.minY - visible.minY) <= 6 &&
+            abs(frame.width - visible.width) <= 6 &&
+            abs(frame.height - visible.height) <= 6
+        let isFullScreen = abs(frame.minX - full.minX) <= 6 &&
+            abs(frame.minY - full.minY) <= 6 &&
+            abs(frame.width - full.width) <= 6 &&
+            abs(frame.height - full.height) <= 6
+        return matchesVisible && !isFullScreen
+    }
+
     /// 判断是否有普通窗口实质压住 Dock 条（重叠面积超过四成）。
     private func detectCoverage() -> Bool {
         guard let dockRect = backgroundFrameOnScreen(),
@@ -554,6 +584,10 @@ final class DockWindowController: NSWindowController {
                   width > 80, height > 80 else { continue }
 
             let frame = CGRect(x: x, y: flipBase - yTop - height, width: width, height: height)
+            // 面板形态 + 开启避让时，普通最大化窗口由 WindowAvoidance 收进内沿，
+            // 面板应保持常显。若这里先把它算作覆盖而 hide 面板，会与避让模块
+            // 形成死锁：面板 hide → 避让拿不到屏内矩形 → 窗口继续覆盖 → 面板不恢复。
+            if isAvoidableMaximized(frame) { continue }
             let overlap = frame.intersection(dockRect)
             guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { continue }
             if overlap.width * overlap.height / dockArea > 0.4 { return true }

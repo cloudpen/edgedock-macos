@@ -50,10 +50,13 @@ final class WindowAvoidance {
             if pid == ProcessInfo.processInfo.processIdentifier { continue }
 
             guard let screen = screen(for: NSPoint(x: x + width / 2, y: yTop + height / 2)) else { continue }
-            // CGWindowList 原点左上 → AppKit 原点左下
+            // CGWindowList 原点左上 → AppKit 原点左下。翻转基准必须是**主屏**高度
+            // （CGWindowList 以主屏左上为全局原点），不能用窗口所在屏的高度，
+            // 否则外接屏下 y 换算错位，避让判定失效。
+            let mainHeight = NSScreen.screens[0].frame.height
             let frame = CGRect(
                 x: x,
-                y: screen.frame.height - yTop - height,
+                y: mainHeight - yTop - height,
                 width: width,
                 height: height
             )
@@ -63,15 +66,16 @@ final class WindowAvoidance {
             guard !target.equalTo(frame) else { continue }
             // 避让后窗口已收进面板内沿，不再满足 isMaximized，故不会重复写入。
             // 用户再次最大化时 frame 回到 visibleFrame，会重新触发避让。
+            SystemDockController.shared.logEvent("避让最大化窗口 pid=\(pid) \(frame) -> \(target)")
             apply(target, matching: frame, to: pid, screen: screen)
         }
     }
 
     private func screen(for pointInTopLeft: NSPoint) -> NSScreen? {
         // CGWindowList 给的是左上坐标，转成左下再判断所在屏幕。
-        let mainHeight = NSScreen.screens.first?.frame.height ?? 0
+        let mainHeight = NSScreen.screens[0].frame.height
         let bottomLeft = NSPoint(x: pointInTopLeft.x, y: mainHeight - pointInTopLeft.y)
-        return NSScreen.screens.first { NSMouseInRect(bottomLeft, $0.frame, false) } ?? NSScreen.main
+        return NSScreen.screens.first { NSMouseInRect(bottomLeft, $0.frame, false) } ?? NSScreen.screens[0]
     }
 
     /// 只处理「普通最大化」：窗口贴合 visibleFrame，但不等于整块屏幕。
@@ -121,7 +125,8 @@ final class WindowAvoidance {
             appElement, kAXWindowsAttribute as CFString, &windowsRef
         ) == .success, let windows = windowsRef as? [AXUIElement] else { return }
 
-        let screenHeight = screen.frame.height
+        // AX position 原点为主屏左上（全局坐标），翻转基准必须是主屏高度。
+        let screenHeight = NSScreen.screens[0].frame.height
         for window in windows {
             var positionRef: CFTypeRef?
             var sizeRef: CFTypeRef?

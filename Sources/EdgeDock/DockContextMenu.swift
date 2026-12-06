@@ -33,6 +33,19 @@ final class DockContextMenu: NSObject {
         let app = item.runningApp
         let option = modifiers.contains(.option)
 
+        // 优先使用应用在原生 Dock 贡献的动态菜单（最近文件、新建、选项等）。
+        // 抓取失败时回退到下方固定菜单，保证基本功能始终可用。
+        if let nodes = DockMenuBridge.shared.capture(
+            bundleID: item.bundleID, name: item.name, runningApp: app
+        ), !nodes.isEmpty {
+            for node in nodes { addBridgeNode(node, item: item, to: menu) }
+            menu.addItem(.separator())
+            // 仅补充 EdgeDock 特有、原生菜单里没有的项。
+            add("显示简介", #selector(showInfo(_:)), item, to: menu)
+            add("在访达中显示", #selector(showInFinder(_:)), item, to: menu)
+            return
+        }
+
         if let app {
             add("显示所有窗口", #selector(showAllWindows(_:)), item, to: menu)
             // 原生只在「隐藏」与「显示」之间取其一：窗口可见时给隐藏，已隐藏时给显示。
@@ -93,6 +106,45 @@ final class DockContextMenu: NSObject {
         entry.target = self
         entry.representedObject = item
         menu.addItem(entry)
+    }
+
+    /// 把桥接过来的原生菜单节点转成 NSMenuItem（含子菜单与分隔线）。
+    private func addBridgeNode(_ node: DockMenuBridge.Node, item: DockItem, to menu: NSMenu) {
+        if node.isSeparator {
+            menu.addItem(.separator())
+            return
+        }
+        let entry = NSMenuItem(title: node.title, action: #selector(invokeBridgeItem(_:)),
+                               keyEquivalent: "")
+        entry.target = self
+        entry.isEnabled = node.enabled
+        entry.representedObject = BridgePayload(item: item, path: node.path, titlePath: node.titlePath)
+        if !node.children.isEmpty {
+            let sub = NSMenu()
+            sub.autoenablesItems = false
+            for child in node.children { addBridgeNode(child, item: item, to: sub) }
+            entry.submenu = sub
+        }
+        menu.addItem(entry)
+    }
+
+    /// 点击桥接菜单项：交给 DockMenuBridge 在原生菜单里执行对应动作。
+    @objc private func invokeBridgeItem(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? BridgePayload else { return }
+        DockMenuBridge.shared.invoke(
+            bundleID: payload.item.bundleID,
+            name: payload.item.name,
+            runningApp: payload.item.runningApp,
+            path: payload.path,
+            titlePath: payload.titlePath
+        )
+    }
+
+    /// 右键使用：携带应用与菜单项路径。
+    private struct BridgePayload {
+        let item: DockItem
+        let path: [Int]
+        let titlePath: [String]
     }
 
     // MARK: - 应用动作
