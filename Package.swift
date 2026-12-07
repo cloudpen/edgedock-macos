@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "EdgeDock",
-    platforms: [.macOS(.v12)],
+    platforms: [.macOS(.v14)],
     products: [
         .executable(name: "EdgeDock", targets: ["EdgeDock"])
     ],

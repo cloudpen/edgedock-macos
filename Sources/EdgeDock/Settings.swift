@@ -48,6 +48,7 @@ final class Settings {
         static let showFinder = "EdgeDock.showFinder"
         static let launcherFolders = "EdgeDock.launcherFolders"
         static let minimizeToHide = "EdgeDock.minimizeToHide"
+        static let windowAnimation = "EdgeDock.windowAnimation"
     }
 
     /// 应用面板里的程序文件夹：把多个应用归入一个文件夹，仿 macOS 15 启动台。
@@ -345,6 +346,16 @@ final class Settings {
             return defaults.bool(forKey: Key.minimizeToHide)
         }
         set { update(newValue, forKey: Key.minimizeToHide) }
+    }
+
+    /// 标题栏红黄绿按钮与关闭/最小化快捷键的窗口动画：消失 Vacuum、出现 Glint。
+    /// 需要辅助功能 + 屏幕录制权限；默认开启，设置面板可关闭。
+    var windowAnimation: Bool {
+        get {
+            if defaults.object(forKey: Key.windowAnimation) == nil { return true }
+            return defaults.bool(forKey: Key.windowAnimation)
+        }
+        set { update(newValue, forKey: Key.windowAnimation) }
     }
 
     // MARK: - 应用面板文件夹

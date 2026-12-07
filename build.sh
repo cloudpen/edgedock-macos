@@ -20,6 +20,10 @@ cp "$ROOT/AppIcon.icns" "$RES/AppIcon.icns"
 cp "$ROOT/Adapter/now-playing.pl" "$RES/now-playing.pl"
 cp "$ROOT/Adapter/libnowplaying.dylib" "$RES/libnowplaying.dylib"
 chmod +x "$RES/now-playing.pl"
+# 窗口动画 shader（移植自 Exit, MIT）：标题栏三色按钮 Vacuum/Glint 特效。
+mkdir -p "$RES/Effects"
+cp "$ROOT/Resources/Effects/"*.metal "$RES/Effects/"
+cp "$ROOT/Resources/Effects/LICENSE-Exit.txt" "$RES/Effects/"
 
 echo "[3/4] Writing bundle metadata ..."
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -42,11 +46,11 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.1</string>
+    <string>1.1.2</string>
     <key>CFBundleVersion</key>
-    <string>1.1.1</string>
+    <string>1.1.2</string>
     <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
+    <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>

@@ -60,6 +60,7 @@ struct PreferencesSnapshot {
     var useAppSwitcher = false
     var switcherHideSystemDock = false
     var minimizeToHide = true
+    var windowAnimation = true
     var screenCaptureAllowed = false
     var fixedApps: [AppEntry] = []
     var hiddenApps: [AppEntry] = []
@@ -112,6 +113,7 @@ final class PreferencesStore: ObservableObject {
         next.useAppSwitcher = settings.useAppSwitcher
         next.switcherHideSystemDock = settings.switcherHideSystemDock
         next.minimizeToHide = settings.minimizeToHide
+        next.windowAnimation = settings.windowAnimation
         next.screenCaptureAllowed = CGPreflightScreenCaptureAccess()
         next.fixedApps = settings.fixedAppPaths.map { AppEntry(path: $0) }
         next.hiddenApps = settings.hiddenAppPaths

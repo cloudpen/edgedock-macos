@@ -83,12 +83,15 @@ struct PreferencesView: View {
             toggleRow("接管 Cmd+Tab 切换", isOn: useAppSwitcherBinding)
             hint("Tab 切应用、Shift+Tab 反向、Command+` 切窗口；松手确认，Esc 取消，全屏可用。")
 
-            toggleRow("最小化改为隐藏", isOn: minimizeToHideBinding)
-            hint("点窗口黄灯直接隐藏整个应用（同 Command+H），不播放缩回 Dock 的动画。")
+            toggleRow("标题栏窗口动画", isOn: windowAnimationBinding)
+            hint("红黄绿按钮与 Cmd+W/Q/M：消失用 Vacuum 吸入动画，从 Dock 恢复时用 Glint 流光。需屏幕录制权限。")
 
-            if snapshot.showWindowPreviews && !snapshot.screenCaptureAllowed {
+            toggleRow("最小化改为隐藏", isOn: minimizeToHideBinding)
+            hint("关闭窗口动画时生效：点黄灯直接隐藏应用（同 Command+H），不播放缩回 Dock 的动画。")
+
+            if (snapshot.showWindowPreviews || snapshot.windowAnimation) && !snapshot.screenCaptureAllowed {
                 HStack(spacing: 8) {
-                    Text("缩略图需要「屏幕录制」权限，授权后重开应用生效")
+                    Text("窗口缩略图与标题栏动画需要「屏幕录制」权限，授权后生效")
                         .font(.system(size: 11))
                         .foregroundColor(.orange)
                     Button("去授权") { PreferencesStore.requestScreenRecording() }
@@ -313,13 +316,24 @@ struct PreferencesView: View {
         })
     }
 
+    private var windowAnimationBinding: Binding<Bool> {
+        Binding(get: { snapshot.windowAnimation }, set: { enabled in
+            Settings.shared.windowAnimation = enabled
+            if enabled {
+                if !AXIsProcessTrusted() { PreferencesStore.requestAccessibility() }
+                if !snapshot.screenCaptureAllowed { PreferencesStore.requestScreenRecording() }
+            }
+            WindowAnimationController.syncHandlers()
+        })
+    }
+
     private var minimizeToHideBinding: Binding<Bool> {
         Binding(get: { snapshot.minimizeToHide }, set: { enabled in
             Settings.shared.minimizeToHide = enabled
             if enabled && !AXIsProcessTrusted() {
                 PreferencesStore.requestAccessibility()
             }
-            MinimizeToHideController.shared.sync(enabled: enabled)
+            WindowAnimationController.syncHandlers()
         })
     }
 
