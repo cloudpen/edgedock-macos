@@ -21,6 +21,31 @@ private enum LauncherItem {
         case .folder(let folder): return folder.name
         }
     }
+
+    /// 检索关键字：本地化名 + 英文文件名 + 中文拼音首字母 + 全拼。
+    /// 例如「微信」可直接输入「微信」「weixin」或「wx」命中。
+    var searchText: String {
+        switch self {
+        case .app(let name, let path):
+            let english = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+            return "\(name) \(english) \(Self.pinyinKeys(for: name))".lowercased()
+        case .folder(let folder):
+            return "\(folder.name) \(Self.pinyinKeys(for: folder.name))".lowercased()
+        }
+    }
+
+    /// 把中文名转成拼音首字母与全拼，供首字母检索使用。
+    /// 用 CoreFoundation 的拉丁转写：先转带声调拼音，再去声调，按音节取首字母。
+    private static func pinyinKeys(for text: String) -> String {
+        let mutable = NSMutableString(string: text)
+        guard CFStringTransform(mutable, nil, kCFStringTransformToLatin, false) else { return "" }
+        CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
+        let latin = (mutable as String).lowercased()
+        let syllables = latin.split(whereSeparator: { $0 == " " || $0 == "-" })
+        let initials = syllables.compactMap { $0.first }.map(String.init).joined()
+        let full = syllables.joined()
+        return "\(initials) \(full)"
+    }
 }
 
 /// 右键菜单携带的对象：条目 + 可选的文件夹 id（用于「加入/移出文件夹」）。
@@ -46,8 +71,12 @@ final class LauncherPanelController: NSObject {
     static let shared = LauncherPanelController()
 
     private let gridPanel = IconGridPanel()
-    /// 当前面板展示的条目，与网格 index 一一对应。
+    /// 当前层级的全部条目。
+    private var allItems: [LauncherItem] = []
+    /// 检索过滤后实际显示的条目，与网格 index 一一对应。
     private var items: [LauncherItem] = []
+    /// 与 allItems 一一对应的网格内容，检索时直接筛选，避免重复读取图标。
+    private var allEntries: [GridEntry] = []
     /// 非 nil 表示当前正浏览某个文件夹的内容。
     private var currentFolderID: UUID?
     /// 面板最近一次展示所用的锚点与边，供刷新时重建。
@@ -110,16 +139,15 @@ final class LauncherPanelController: NSObject {
         currentFolderID = id
         let items: [LauncherItem] = folder.appPaths.compactMap { path in
             guard FileManager.default.fileExists(atPath: path) else { return nil }
-            let name = Bundle(path: path)?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
-                ?? (path as NSString).deletingPathExtension
-            return .app(name: name, path: path)
+            return .app(name: AppCollector.localizedAppName(at: path), path: path)
         }
         render(items, title: folder.name, emptyMessage: "文件夹为空")
     }
 
     private func render(_ items: [LauncherItem], title: String?, emptyMessage: String) {
+        self.allItems = items
         self.items = items
-        let entries: [GridEntry] = items.map { item in
+        self.allEntries = items.map { item in
             let icon: NSImage
             switch item {
             case .app(_, let path):
@@ -135,9 +163,27 @@ final class LauncherPanelController: NSObject {
             anchor: currentAnchor,
             edge: currentEdge,
             title: panelTitle,
-            entries: entries,
-            emptyMessage: emptyMessage
-        )
+            entries: allEntries,
+            emptyMessage: emptyMessage,
+            showsSearchField: true
+        ) { [weak self] text in
+            self?.applySearch(text)
+        }
+    }
+
+    /// 按输入内容实时过滤当前层级的应用与文件夹。
+    private func applySearch(_ text: String) {
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if query.isEmpty {
+            items = allItems
+            gridPanel.updateEntries(allEntries, emptyMessage: "没有找到应用程序")
+            return
+        }
+        let matched = zip(allItems, allEntries).filter { item, _ in
+            item.searchText.contains(query)
+        }
+        items = matched.map { $0.0 }
+        gridPanel.updateEntries(matched.map { $0.1 }, emptyMessage: "没有匹配的应用")
     }
 
     func hide() {

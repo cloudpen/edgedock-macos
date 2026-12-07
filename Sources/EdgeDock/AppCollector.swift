@@ -267,43 +267,140 @@ final class AppCollector {
     private var applicationCacheTime: Date?
 
     /// 可面向用户启动的应用（过滤后台代理、UI 元素与系统内部组件）。
+    /// 递归扫描三大应用目录（含 Utilities 等子目录），按解析符号链接后的真实路径去重。
     func installedApplications() -> [(name: String, path: String)] {
         if let cache = applicationCache, let time = applicationCacheTime,
            Date().timeIntervalSince(time) < 60 {
             return cache
         }
 
-        let directories = [
+        let roots = [
             "/Applications",
             "/System/Applications",
             NSHomeDirectory() + "/Applications"
         ]
-        var result: [String: String] = [:]
-        for directory in directories {
-            let contents = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
-            for filename in contents where filename.hasSuffix(".app") {
-                let path = (directory as NSString).appendingPathComponent(filename)
-                let name = (filename as NSString).deletingPathExtension
-                guard result[name] == nil, Self.isUserFacingApplication(path) else { continue }
-                result[name] = path
-            }
+        // 真实路径 -> 用于展示/打开的路径（保留用户可见的符号链接路径）
+        var byRealPath: [String: String] = [:]
+        for root in roots {
+            Self.enumerateApps(in: root, into: &byRealPath)
         }
 
-        let applications = result
-            .map { (name: $0.key, path: $0.value) }
+        let applications = byRealPath.values
+            .map { (name: Self.localizedAppName(at: $0), path: $0) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         applicationCache = applications
         applicationCacheTime = Date()
         return applications
     }
 
-    /// 过滤后台程序、登录项和小型 UI 代理，只保留能正常打开的普通应用。
+    /// 递归枚举目录下的 .app，跳过 bundle 内部，避免遗漏 Utilities 等子目录中的应用。
+    private static func enumerateApps(in root: String, into result: inout [String: String]) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: root),
+              let enumerator = fm.enumerator(
+                at: URL(fileURLWithPath: root),
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+              ) else { return }
+        for case let url as URL in enumerator {
+            let path = url.standardizedFileURL.path
+            // 双保险：即便枚举器进入了某个 .app 内部，也不把它当成独立应用
+            if path.contains(".app/") { continue }
+            guard url.pathExtension.lowercased() == "app",
+                  isUserFacingApplication(path) else { continue }
+            let real = url.resolvingSymlinksInPath().standardizedFileURL.path
+            if result[real] == nil { result[real] = path }
+        }
+    }
+
+    /// 读取面向用户显示的本地化应用名。
+    /// macOS 26 起系统应用把本地化名放在 InfoPlist.loctable（按语言代码分组），
+    /// localizedInfoDictionary 在部分情形下读不到，故优先自行解析 loctable。
+    static func localizedAppName(at path: String) -> String {
+        let filename = (path as NSString).deletingPathExtension
+        guard let bundle = Bundle(path: appBundlePath(for: path)) else { return filename }
+
+        // 1. macOS 26+ 的 InfoPlist.loctable
+        // loctable 里混有 LocProvenance 等非字符串元数据，不能直接整体强转为
+        // [String: [String: String]]，须逐层用 Any 过渡再取目标键。
+        let loctable = bundle.bundleURL
+            .appendingPathComponent("Contents/Resources/InfoPlist.loctable")
+        if let table = NSDictionary(contentsOf: loctable) as? [String: Any] {
+            for language in preferredLoctableKeys() {
+                guard let perLanguage = table[language] as? [String: Any] else { continue }
+                for nameKey in ["CFBundleDisplayName", "CFBundleName"] {
+                    if let name = perLanguage[nameKey] as? String, !name.isEmpty { return name }
+                }
+            }
+        }
+
+        // 2. 传统 .lproj/InfoPlist.strings
+        if let localized = bundle.localizedInfoDictionary {
+            for nameKey in ["CFBundleDisplayName", "CFBundleName"] {
+                if let name = localized[nameKey] as? String, !name.isEmpty { return name }
+            }
+        }
+
+        // 3. Info.plist 原始值
+        if let info = bundle.infoDictionary {
+            for nameKey in ["CFBundleDisplayName", "CFBundleName"] {
+                if let name = info[nameKey] as? String, !name.isEmpty { return name }
+            }
+        }
+
+        // 4. 兜底：Finder 显示名或文件名
+        let display = FileManager.default.displayName(atPath: path)
+        return display.isEmpty ? filename : display
+    }
+
+    /// 把系统的语言标签（zh-Hans-CN 等）映射到 loctable 使用的键（zh_CN 等）。
+    private static func preferredLoctableKeys() -> [String] {
+        var keys: [String] = []
+        for language in Locale.preferredLanguages {
+            if language.hasPrefix("zh-Hans") {
+                keys.append("zh_CN")
+            } else if language.hasPrefix("zh-Hant") {
+                keys.append(language.contains("HK") ? "zh_HK" : "zh_TW")
+            } else {
+                keys.append(language.replacingOccurrences(of: "-", with: "_"))
+            }
+        }
+        // 兜底语言，保证 en 应用与简体环境总能取到名字
+        keys.append(contentsOf: ["en", "zh_CN"])
+        return keys
+    }
+
+    /// 判断是否为可展示、可点击打开的应用包。
+    ///
+    /// 应用面板等同系统「应用程序」：菜单栏工具（LSUIElement=true，如用户自行开发的
+    /// EdgeDock、Vorssaint 等）也应列出——它们有完整界面、可被用户主动打开，只是不
+    /// 出现在 Dock/切换器里。此前把这些一律排除，导致这类应用看不到。
+    /// 只排除真正的纯后台守护（LSBackgroundOnly，无任何界面、无法被用户直接打开）。
     private static func isUserFacingApplication(_ path: String) -> Bool {
-        guard let bundle = Bundle(path: path), let info = bundle.infoDictionary else { return false }
-        if let element = info["LSUIElement"] as? Bool, element { return false }
-        if let element = info["LSUIElement"] as? String, element == "1" { return false }
+        // WrappedBundle 结构（如 WeRead）：外层 .app 无 Contents/Info.plist，
+        // 真正的信息在 WrappedBundle 指向的内层 bundle 里。
+        let effectivePath = Self.appBundlePath(for: path)
+        guard let bundle = Bundle(path: effectivePath), let info = bundle.infoDictionary else { return false }
         if let background = info["LSBackgroundOnly"] as? Bool, background { return false }
+        if let background = info["LSBackgroundOnly"] as? String, background == "1" { return false }
         if let type = info["CFBundlePackageType"] as? String, type != "APPL" { return false }
         return info["CFBundleName"] != nil || info["CFBundleDisplayName"] != nil
+    }
+
+    /// 解析 WrappedBundle 结构：外层 .app/Contents/Info.plist 不存在时，
+    /// 通过 .app/WrappedBundle 符号链接找到真正存放 Info.plist 的内层 bundle
+    /// （如 WeRead.app：WrappedBundle -> Wrapper/WeRead.app）。
+    private static func appBundlePath(for path: String) -> String {
+        let info = (path as NSString).appendingPathComponent("Contents/Info.plist")
+        if FileManager.default.fileExists(atPath: info) { return path }
+        let wrapper = (path as NSString).appendingPathComponent("WrappedBundle")
+        guard let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: wrapper) else {
+            return path
+        }
+        let base = (wrapper as NSString).deletingLastPathComponent
+        let resolved = (base as NSString).appendingPathComponent(destination)
+        return FileManager.default.fileExists(
+            atPath: (resolved as NSString).appendingPathComponent("Contents/Info.plist")
+        ) ? resolved : path
     }
 }

@@ -19,6 +19,8 @@ final class DockView: NSView {
 
     var items: [DockItem] = [] {
         didSet {
+            // 列表重建后旧索引可能已错位，直接取消摇摆，避免晃到别的图标
+            wobbleIndex = nil
             if draggingIndex == nil {
                 currentScales = Array(repeating: 1, count: items.count)
                 targetScales = currentScales
@@ -128,6 +130,12 @@ final class DockView: NSView {
     private var previewIndex: Int?
     /// 正在显示播放控制按钮的图标索引；悬停期间不重复定位，避免浮层抖动。
     private var mediaControlsIndex: Int?
+    /// 点击反馈：正在左右摇摆的图标索引，nil 表示无。
+    private var wobbleIndex: Int?
+    /// 本次摇摆的起始时间（参考纪元秒）。
+    private var wobbleStart: TimeInterval = 0
+    /// 摇摆时长：约 2.5 个来回后归零。
+    private let wobbleDuration: TimeInterval = 0.55
 
     /// 是否正在拖动排序（用于拖动期间禁止 Dock 自动收起）。
     var isReordering: Bool { draggingIndex != nil }
@@ -372,6 +380,16 @@ final class DockView: NSView {
                 currentScales[index] = targetScales[index]
             }
         }
+        // 摇摆衰减到头就归位；未到头则让动画循环继续转下去
+        if wobbleIndex != nil {
+            let elapsed = Date().timeIntervalSinceReferenceDate - wobbleStart
+            if elapsed >= wobbleDuration {
+                wobbleIndex = nil
+            } else {
+                needsMore = true
+            }
+        }
+
         needsDisplay = true
         if Settings.shared.mode == .dock {
             onPreferredLengthChange?(currentDesiredLength)
@@ -381,6 +399,16 @@ final class DockView: NSView {
             animationTimer?.invalidate()
             animationTimer = nil
         }
+    }
+
+    /// 当前时刻该图标的摇摆角度（度）。衰减正弦，约 2.5 个来回后归零。
+    private func wobbleAngle(for index: Int) -> CGFloat {
+        guard wobbleIndex == index else { return 0 }
+        let elapsed = Date().timeIntervalSinceReferenceDate - wobbleStart
+        guard elapsed >= 0, elapsed < wobbleDuration else { return 0 }
+        let progress = elapsed / wobbleDuration
+        let decay = 1 - progress
+        return CGFloat(sin(progress * .pi * 5) * 12 * decay)
     }
 
     // MARK: - Drawing
@@ -404,6 +432,18 @@ final class DockView: NSView {
                 drawDropHighlight(in: cell)
             }
 
+            // 点击反馈：摇摆中的图标绕自身中心做小角度摆动
+            let angle = wobbleAngle(for: index)
+            let wobbling = angle != 0
+            if wobbling {
+                NSGraphicsContext.saveGraphicsState()
+                let transform = NSAffineTransform()
+                transform.translateX(by: cell.midX, yBy: cell.midY)
+                transform.rotate(byDegrees: angle)
+                transform.translateX(by: -cell.midX, yBy: -cell.midY)
+                transform.concat()
+            }
+
             if isPanel {
                 if hoveredIndex == index {
                     let highlight = NSBezierPath(roundedRect: cell.insetBy(dx: -3, dy: -3), xRadius: 8, yRadius: 8)
@@ -411,24 +451,6 @@ final class DockView: NSView {
                     highlight.fill()
                 }
                 item.icon.draw(in: cell)
-
-                if showLabel {
-                    let paragraph = NSMutableParagraphStyle()
-                    paragraph.alignment = .center
-                    paragraph.lineBreakMode = .byTruncatingTail
-                    let attributes: [NSAttributedString.Key: Any] = [
-                        .font: NSFont.systemFont(ofSize: 10),
-                        .foregroundColor: NSColor.white.withAlphaComponent(0.9),
-                        .paragraphStyle: paragraph
-                    ]
-                    let labelRect = CGRect(
-                        x: cell.minX - 12,
-                        y: cell.maxY + 5,
-                        width: cell.width + 24,
-                        height: 14
-                    )
-                    (item.name as NSString).draw(in: labelRect, withAttributes: attributes)
-                }
                 drawPanelIndicator(for: item, in: cell)
             } else {
                 item.icon.draw(in: cell.insetBy(dx: 2, dy: 2))
@@ -436,6 +458,27 @@ final class DockView: NSView {
             }
 
             drawBadge(for: item, in: isPanel ? cell : cell.insetBy(dx: 2, dy: 2))
+
+            if wobbling { NSGraphicsContext.restoreGraphicsState() }
+
+            // 标签保持水平，不随图标摆动
+            if isPanel, showLabel {
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.alignment = .center
+                paragraph.lineBreakMode = .byTruncatingTail
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 10),
+                    .foregroundColor: NSColor.white.withAlphaComponent(0.9),
+                    .paragraphStyle: paragraph
+                ]
+                let labelRect = CGRect(
+                    x: cell.minX - 12,
+                    y: cell.maxY + 5,
+                    width: cell.width + 24,
+                    height: 14
+                )
+                (item.name as NSString).draw(in: labelRect, withAttributes: attributes)
+            }
 
             // 下载/废纸篓与前面的应用之间画分隔线
             // 常驻应用与运行中的应用之间不再画分隔线
@@ -947,6 +990,11 @@ final class DockView: NSView {
     private func performClick(at index: Int) {
         guard index < items.count else { return }
         let item = items[index]
+
+        // 点击反馈：图标左右摆动一下，再执行实际动作
+        wobbleIndex = index
+        wobbleStart = Date().timeIntervalSinceReferenceDate
+        startAnimation()
 
         // 下载目录与应用面板：像原生 Dock 一样弹出贴边网格面板
         if item.kind == .downloads || item.kind == .launcher {

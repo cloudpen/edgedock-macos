@@ -47,6 +47,7 @@ final class Settings {
         static let hiddenApps = "EdgeDock.hiddenApps"
         static let showFinder = "EdgeDock.showFinder"
         static let launcherFolders = "EdgeDock.launcherFolders"
+        static let minimizeToHide = "EdgeDock.minimizeToHide"
     }
 
     /// 应用面板里的程序文件夹：把多个应用归入一个文件夹，仿 macOS 15 启动台。
@@ -334,6 +335,16 @@ final class Settings {
             return defaults.bool(forKey: Key.switcherHideSystemDock)
         }
         set { update(newValue, forKey: Key.switcherHideSystemDock) }
+    }
+
+    /// 点击窗口最小化按钮时改为隐藏整个应用（等价 Command+H），不播放缩回 Dock 的动画。
+    /// 需要辅助功能权限；默认开启，设置面板可随时关闭。
+    var minimizeToHide: Bool {
+        get {
+            if defaults.object(forKey: Key.minimizeToHide) == nil { return true }
+            return defaults.bool(forKey: Key.minimizeToHide)
+        }
+        set { update(newValue, forKey: Key.minimizeToHide) }
     }
 
     // MARK: - 应用面板文件夹

@@ -43,6 +43,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         AppSwitcherController.shared.sync(enabled: Settings.shared.useAppSwitcher)
 
+        // 「最小化改为隐藏」按设置启用；未授权时先记下目标，待授权后自动装事件拦截。
+        MinimizeToHideController.shared.sync(enabled: Settings.shared.minimizeToHide)
+
         // EdgeDock 是 accessory 应用，用户去系统设置授权后不会触发本应用激活通知，
         // 因此用定时器轮询授权状态：一旦从未授权变为已授权，立即安装事件点击。
         wasTrusted = AXIsProcessTrusted()
@@ -55,8 +58,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let trusted = AXIsProcessTrusted()
         guard trusted != wasTrusted else { return }
         wasTrusted = trusted
-        guard Settings.shared.useAppSwitcher else { return }
-        AppSwitcherController.shared.sync(enabled: trusted)
+        if Settings.shared.useAppSwitcher {
+            AppSwitcherController.shared.sync(enabled: trusted)
+        }
+        MinimizeToHideController.shared.applyIfPossible()
         if trusted { syncDock() }
     }
 
@@ -71,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SystemDockController.shared.sync(enabled: false)
         // 事件点击随进程退出自动失效，这里显式卸载一次，确保原生切换器立刻恢复。
         AppSwitcherController.shared.sync(enabled: false)
+        MinimizeToHideController.shared.sync(enabled: false)
     }
 
     private static var shouldHideSystemDock: Bool {

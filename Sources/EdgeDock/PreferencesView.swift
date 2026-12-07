@@ -83,6 +83,9 @@ struct PreferencesView: View {
             toggleRow("接管 Cmd+Tab 切换", isOn: useAppSwitcherBinding)
             hint("Tab 切应用、Shift+Tab 反向、Command+` 切窗口；松手确认，Esc 取消，全屏可用。")
 
+            toggleRow("最小化改为隐藏", isOn: minimizeToHideBinding)
+            hint("点窗口黄灯直接隐藏整个应用（同 Command+H），不播放缩回 Dock 的动画。")
+
             if snapshot.showWindowPreviews && !snapshot.screenCaptureAllowed {
                 HStack(spacing: 8) {
                     Text("缩略图需要「屏幕录制」权限，授权后重开应用生效")
@@ -97,7 +100,7 @@ struct PreferencesView: View {
 
             if !snapshot.accessibilityTrusted {
                 HStack(spacing: 8) {
-                    Text("尚未获得「辅助功能」权限，窗口避让、消息角标与 Cmd+Tab 接管暂不可用")
+                    Text("尚未获得「辅助功能」权限，窗口避让、Cmd+Tab 接管与最小化改隐藏暂不可用")
                         .font(.system(size: 11))
                         .foregroundColor(.orange)
                     Button("去授权") { PreferencesStore.requestAccessibility() }
@@ -307,6 +310,16 @@ struct PreferencesView: View {
                 PreferencesStore.requestAccessibility()
             }
             AppSwitcherController.shared.sync(enabled: enabled)
+        })
+    }
+
+    private var minimizeToHideBinding: Binding<Bool> {
+        Binding(get: { snapshot.minimizeToHide }, set: { enabled in
+            Settings.shared.minimizeToHide = enabled
+            if enabled && !AXIsProcessTrusted() {
+                PreferencesStore.requestAccessibility()
+            }
+            MinimizeToHideController.shared.sync(enabled: enabled)
         })
     }
 

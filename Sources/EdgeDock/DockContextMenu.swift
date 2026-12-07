@@ -33,17 +33,18 @@ final class DockContextMenu: NSObject {
         let app = item.runningApp
         let option = modifiers.contains(.option)
 
-        // 优先使用应用在原生 Dock 贡献的动态菜单（最近文件、新建、选项等）。
-        // 抓取失败时回退到下方固定菜单，保证基本功能始终可用。
+        // 先放应用贡献到原生 Dock 的动态菜单（最近文件、新建文档等）。
+        // 系统标准项（保留/登录/访达/简介/隐藏/退出…）由 EdgeDock 自己构建，
+        // 这样才能带对勾状态、动作可靠，且不会与下方菜单重复。
         if let nodes = DockMenuBridge.shared.capture(
             bundleID: item.bundleID, name: item.name, runningApp: app
-        ), !nodes.isEmpty {
-            for node in nodes { addBridgeNode(node, item: item, to: menu) }
-            menu.addItem(.separator())
-            // 仅补充 EdgeDock 特有、原生菜单里没有的项。
-            add("显示简介", #selector(showInfo(_:)), item, to: menu)
-            add("在访达中显示", #selector(showInFinder(_:)), item, to: menu)
-            return
+        ) {
+            var addedDynamic = false
+            for node in nodes where !Self.isStandardDockItem(node.title) {
+                addBridgeNode(node, item: item, to: menu)
+                addedDynamic = true
+            }
+            if addedDynamic { menu.addItem(.separator()) }
         }
 
         if let app {
@@ -65,8 +66,17 @@ final class DockContextMenu: NSObject {
         add("在访达中显示", #selector(showInFinder(_:)), item, to: menu)
         menu.addItem(.separator())
 
-        add(item.isFixed ? "从程序坞中移除" : "在程序坞中保留",
-            item.isFixed ? #selector(unpinItem(_:)) : #selector(pinItem(_:)), item, to: menu)
+        // 原生风格：单一复选项「在程序坞中保留」，勾选表示常驻，
+        // 点按即在「固定 ⇄ 取消固定」间切换。
+        let keep = NSMenuItem(
+            title: "在程序坞中保留",
+            action: #selector(togglePinItem(_:)),
+            keyEquivalent: ""
+        )
+        keep.target = self
+        keep.representedObject = item
+        keep.state = item.isFixed ? .on : .off
+        menu.addItem(keep)
 
         let login = NSMenuItem(
             title: "登录时打开",
@@ -82,6 +92,30 @@ final class DockContextMenu: NSObject {
             menu.addItem(.separator())
             add(option ? "强制退出" : "退出", option ? #selector(forceQuitItem(_:)) : #selector(quitItem(_:)), item, to: menu)
         }
+    }
+
+    /// 原生 Dock 菜单里的系统标准项标题。这些项由 EdgeDock 自建，
+    /// 桥接时过滤掉，避免重复、无对勾状态、以及桥接动作无效的问题。
+    /// 标题随系统语言与版本变化（如「在访达中显示」/「在 Finder 中显示」、
+    /// 「退出」/「退出“xxx”」），用关键词包含匹配更稳。
+    private static func isStandardDockItem(_ title: String) -> Bool {
+        let keywords = [
+            "显示简介", "获取信息",            // Get Info
+            "访达中显示", "Finder 中显示", "Finder中显示", // Show in Finder
+            "程序坞中保留", "程序坞中移除", "Dock 中保留", "Dock 中移除", // Keep/Remove in Dock
+            "登录时打开", "登录时启动",          // Open at Login
+            "显示所有窗口",                     // Show All Windows
+            "隐藏其他",                         // Hide Others
+            "强制退出",                         // Force Quit
+            "隐藏“", "显示“", "退出“",          // 带应用名的变体（中文弯引号）
+            "Get Info", "Show in Finder", "Keep in Dock", "Remove from Dock",
+            "Open at Login", "Show All Windows", "Hide Others", "Force Quit",
+            "Hide \"", "Show \"", "Quit \""
+        ]
+        if keywords.contains(where: { title.contains($0) }) { return true }
+        // 裸的「隐藏」「显示」「退出」及英文对应项：精确匹配，避免误伤应用自定义动作
+        let bare = ["隐藏", "显示", "退出", "Hide", "Show", "Quit"]
+        return bare.contains { title == $0 }
     }
 
     private func buildTrashMenu(_ menu: NSMenu, item: DockItem) {
@@ -119,10 +153,12 @@ final class DockContextMenu: NSObject {
         entry.target = self
         entry.isEnabled = node.enabled
         entry.representedObject = BridgePayload(item: item, path: node.path, titlePath: node.titlePath)
-        if !node.children.isEmpty {
+        // 子菜单里同样过滤系统标准项；全被过滤掉就不挂空子菜单
+        let usableChildren = node.children.filter { !Self.isStandardDockItem($0.title) }
+        if !usableChildren.isEmpty {
             let sub = NSMenu()
             sub.autoenablesItems = false
-            for child in node.children { addBridgeNode(child, item: item, to: sub) }
+            for child in usableChildren { addBridgeNode(child, item: item, to: sub) }
             entry.submenu = sub
         }
         menu.addItem(entry)
@@ -205,16 +241,16 @@ final class DockContextMenu: NSObject {
 
     // MARK: - 固定 / 登录项
 
-    @objc private func pinItem(_ sender: NSMenuItem) {
+    /// 切换「在程序坞中保留」：常驻则取消固定，否则固定到 EdgeDock。
+    /// 与设置面板的隐藏语义一致，走 hideApp/showApp 保证图标即时刷新。
+    @objc private func togglePinItem(_ sender: NSMenuItem) {
         guard let item = sender.representedObject as? DockItem,
               let path = item.bundleURL?.path else { return }
-        Settings.shared.showApp(path)
-    }
-
-    @objc private func unpinItem(_ sender: NSMenuItem) {
-        guard let item = sender.representedObject as? DockItem,
-              let path = item.bundleURL?.path else { return }
-        Settings.shared.hideApp(path)
+        if item.isFixed {
+            Settings.shared.hideApp(path)
+        } else {
+            Settings.shared.showApp(path)
+        }
     }
 
     private func isLoginItem(_ item: DockItem) -> Bool {
