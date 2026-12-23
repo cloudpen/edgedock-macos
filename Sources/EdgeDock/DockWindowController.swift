@@ -172,7 +172,8 @@ final class DockWindowController: NSWindowController {
             let texts = BadgeReader.shared.read()
             DispatchQueue.main.async {
                 self?.badgeReading = false
-                self?.dockView.applyBadges(texts)
+                // nil = 这次没读到（Dock 重启/无响应），保留上次角标，避免闪没
+                if let texts { self?.dockView.applyBadges(texts) }
             }
         }
     }
@@ -495,7 +496,7 @@ final class DockWindowController: NSWindowController {
 
         // covered 必须用去抖后的 isFullscreenActive。早期版本用未去抖的
         // fullscreen，全屏状态抖动时会绕过上面的去抖直接驱动 hide/show，
-        // 表现为外接屏全屏时 EdgeDock 在主屏反复闪现。
+        // 表现为全屏切换时 EdgeDock 反复闪现。
         let covered = detectCoverage() || isFullscreenActive
         guard covered != isCovered else { return }
         let wasCovered = isCovered
@@ -595,29 +596,40 @@ final class DockWindowController: NSWindowController {
         return false
     }
 
-    /// 是否有应用窗口处于**真正的全屏**状态。
+    /// **固定主屏**上是否有应用窗口处于真正的全屏状态。
+    ///
+    /// 只看主屏（`NSScreen.screens[0]`），不用 `NSScreen.main`（会随焦点漂移），
+    /// 也不遍历外接屏：扩展屏上的全屏窗口不应影响主屏 EdgeDock 的显示。
     ///
     /// 难处：Skim 这类「应用内全屏」窗口是 `(0,33,1470,923)`，与「普通最大化」
     /// `(0,33,1470,923)` 在窗口列表里几何完全相同——用「是否盖住菜单栏」分不开。
-    /// 实测可用的区分点有两个，任一命中即认定全屏：
+    /// 实测可用的区分点有三个，任一命中即认定主屏全屏：
     /// 1. 窗口占满**整屏**（顶边抵达屏幕顶端，盖住菜单栏）→ 原生全屏 Space；
-    /// 2. 窗口铺满可见区、横向从 x=0 铺到整屏宽，且**屏幕上只剩这一个 layer0 可见窗口**
+    /// 2. 窗口铺满可见区、横向从 x=0 铺到整屏宽，且**主屏上只剩这一个 layer0 可见窗口**
     ///    → 全屏时系统会把它独占一个 Space，其它应用窗口全部 `onScreen=false`；
     ///    而普通最大化时桌面上还有其它窗口可见（计数 ≥ 2）。
+    /// 3. 窗口贴齐 visibleFrame 且该进程的 `AXFullScreen` 为 true（网页视频全屏）。
     ///
-    /// 两条都不把「日常最大化」算作全屏，否则 EdgeDock 会被常态收起。
+    /// 三条都不把「日常最大化」算作全屏，否则 EdgeDock 会被常态收起。
     private func detectFullscreenWindow() -> Bool {
+        guard let primary = NSScreen.screens.first else { return false }
+        let full = primary.frame
+        let visible = primary.visibleFrame
+        let fullArea = full.width * full.height
+        guard fullArea > 0 else { return false }
+
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
             return false
         }
         // CGWindowList 用主屏左上角为原点、y 向下；NSScreen.frame 用主屏左下角为原点、y 向上。
         // 两个坐标系共用主屏原点，翻转基准取主屏高度即可，对主屏与外接屏都成立。
-        let flipBase = NSScreen.screens[0].frame.height
+        let flipBase = full.height
         let myPID = Int(ProcessInfo.processInfo.processIdentifier)
 
         // 一次性收集所有可见的 layer0 应用窗口，换算到 AppKit 全局坐标。
-        var windows: [CGRect] = []
+        // 同时保留 pid：网页视频全屏需要向该进程问 AXFullScreen 才能与普通最大化区分。
+        var windows: [(pid: Int32, frame: CGRect)] = []
         for info in list {
             guard let pid = info[kCGWindowOwnerPID as String] as? Int, pid != myPID,
                   let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
@@ -628,43 +640,48 @@ final class DockWindowController: NSWindowController {
                   let width = bounds["Width"] as? CGFloat,
                   let height = bounds["Height"] as? CGFloat,
                   width > 100, height > 100 else { continue }
-            windows.append(CGRect(x: x, y: flipBase - yTop - height, width: width, height: height))
+            windows.append((Int32(pid), CGRect(x: x, y: flipBase - yTop - height, width: width, height: height)))
         }
         guard !windows.isEmpty else { return false }
 
-        // 遍历每一块屏幕：任意一块上出现全屏窗口即认定全屏。
-        // 关键：结果不能依赖 EdgeDock 窗口当前所在屏幕。全屏让位时窗口 orderOut，
-        // 其 screen 会在「鼠标所在屏 / 主屏」之间变化；若以它为准，检测结果会随
-        // 鼠标跨屏在 true/false 间反复跳，触发 show/hide 循环——即外接屏全屏时
-        // EdgeDock 在主屏不断闪现的根因。改为遍历所有屏幕后结果与窗口位置无关。
-        for screen in NSScreen.screens {
-            let full = screen.frame
-            let visible = screen.visibleFrame
-            let fullArea = full.width * full.height
-            guard fullArea > 0 else { continue }
+        // 只统计中心点落在主屏范围内的窗口，扩展屏窗口一律不参与判定。
+        let onScreen = windows.filter {
+            NSMouseInRect(NSPoint(x: $0.frame.midX, y: $0.frame.midY), full, false)
+        }
+        guard !onScreen.isEmpty else { return false }
 
-            // 只统计中心点落在本屏范围内的窗口，避免把另一块屏的窗口算进来
-            // （外接屏全屏时主屏仍有 WorkBuddy 等窗口，全局计数会让判据二失效）。
-            let onScreen = windows.filter {
-                NSMouseInRect(NSPoint(x: $0.midX, y: $0.midY), full, false)
+        // 判据三：系统全屏（含网页视频的 HTML5 元素全屏）。
+        // 这类窗口贴齐 visibleFrame、顶边停在菜单栏下沿，既不盖住菜单栏（判据一失败），
+        // 屏幕上也常有其它窗口（判据二的 count==1 失败）。唯一可靠的信号是问系统
+        // 该窗口自身是不是全屏：AXFullScreen 为 true。普通最大化返回 false，不会误判。
+        for entry in onScreen {
+            guard AXFullScreenProbe.isFullScreen(pid: entry.pid) else { continue }
+            let frame = entry.frame
+            if frame.height >= visible.height * 0.95,
+               frame.width >= full.width * 0.95,
+               frame.minX <= full.minX + 6 {
+                return true
             }
-            guard !onScreen.isEmpty else { continue }
+        }
 
-            for frame in onScreen {
-                // 判据一：原生全屏 Space —— 顶边抵屏幕顶端（盖住菜单栏）且横向铺满整屏。
-                if frame.maxY >= full.maxY - 3,
-                   frame.minX <= full.minX + 3, frame.maxX >= full.maxX - 3,
-                   (frame.width * frame.height) / fullArea >= 0.95 {
-                    return true
-                }
-                // 判据二：应用内全屏，铺满可见区、贴齐屏幕左右端，且本屏只剩这一个窗口。
-                // 最大化窗口因 WindowAvoidance 内缩为 x=56/w=1414，不会命中。
-                if frame.height >= visible.height * 0.95,
-                   frame.width >= full.width * 0.98,
-                   frame.minX <= full.minX + 3,
-                   onScreen.count == 1 {
-                    return true
-                }
+        // 固定主屏判定，结果不依赖 EdgeDock 窗口当前所在屏幕：
+        // 全屏让位时窗口 orderOut，其 screen 会随鼠标在「主屏 / 外接屏」之间漂移，
+        // 若以它为准会让检测结果反复跳变、触发 show/hide 循环。
+        for entry in onScreen {
+            let frame = entry.frame
+            // 判据一：原生全屏 Space —— 顶边抵屏幕顶端（盖住菜单栏）且横向铺满整屏。
+            if frame.maxY >= full.maxY - 3,
+               frame.minX <= full.minX + 3, frame.maxX >= full.maxX - 3,
+               (frame.width * frame.height) / fullArea >= 0.95 {
+                return true
+            }
+            // 判据二：应用内全屏，铺满可见区、贴齐屏幕左右端，且主屏只剩这一个窗口。
+            // 普通最大化已由 WindowAvoidance 内缩为 x=56/w=1414，不会命中。
+            if frame.height >= visible.height * 0.95,
+               frame.width >= full.width * 0.98,
+               frame.minX <= full.minX + 3,
+               onScreen.count == 1 {
+                return true
             }
         }
         return false

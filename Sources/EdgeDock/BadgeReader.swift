@@ -15,33 +15,49 @@ final class BadgeReader {
     private var listElement: AXUIElement?
     /// 上一次读取失败的时间：Dock 刚好重启时不要去猛敲它。
     private var lastFailure = Date.distantPast
+    /// 上一次的角标摘要，仅在变化时记一笔日志，便于定位"读到没画出"还是"没读到"。
+    private var lastSummary = ""
 
     private init() {}
+
+    private func log(_ text: String) {
+        SystemDockController.shared.logEvent(text)
+    }
 
     /// 是否具备读取条件（需要「辅助功能」授权）。
     var isAvailable: Bool { AXIsProcessTrusted() }
 
     /// 返回「Bundle ID（或退回路径） -> 角标文字」，没有角标的应用不出现在结果里。
-    func read() -> [String: String] {
+    /// nil 表示「这次没读到（Dock 重启/无响应）」，调用方应保留上次结果，
+    /// 不能当成空角标把图标上的数字抹掉。
+    func read() -> [String: String]? {
         guard Settings.shared.showBadges, isAvailable else { return [:] }
-        // 失败后 5 秒内不再尝试，避免 Dock 无响应时反复等待
-        guard Date().timeIntervalSince(lastFailure) > 5 else { return [:] }
+        // 冷却期内返回 nil（保留旧角标），而不是空字典（清空角标）
+        guard Date().timeIntervalSince(lastFailure) > 5 else { return nil }
         guard let items = dockItems() else {
             lastFailure = Date()
-            return [:]
+            log("角标读取失败：拿不到 Dock 列表")
+            return nil
         }
 
         var result: [String: String] = [:]
+        var summaryParts: [String] = []
         for item in items {
             guard let path = appPath(of: item),
                   let raw = string(item, "AXStatusLabel") else { continue }
             guard let text = BadgeReader.displayText(from: raw) else { continue }
+            summaryParts.append("\(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)=\(text)")
             for key in BadgeReader.keys(forPath: path) {
                 result[key] = text
             }
         }
         // 读到了就说明通信正常
         lastFailure = .distantPast
+        let summary = summaryParts.sorted().joined(separator: ",")
+        if summary != lastSummary {
+            lastSummary = summary
+            log("角标变化：\(summary.isEmpty ? "无" : summary)（Dock 项数=\(items.count)）")
+        }
         return result
     }
 

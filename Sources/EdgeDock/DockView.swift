@@ -66,7 +66,21 @@ final class DockView: NSView {
 
     override var isFlipped: Bool { true }
 
-    private var spacing: CGFloat { CGFloat(Settings.shared.dockSpacing) }
+    /// 主屏沿 Dock 排列方向的长度。EdgeDock 固定贴主屏，故取 screens[0]。
+    private var screenAxisLength: CGFloat {
+        let screen = NSScreen.screens.first ?? NSScreen.main
+        return Settings.shared.edge == .bottom
+            ? (screen?.frame.width ?? 1440)
+            : (screen?.frame.height ?? 900)
+    }
+
+    /// 两端各留 8pt 后，可供图标排列的最大长度。
+    private var usableAxisLength: CGFloat { max(120, screenAxisLength - 16) }
+
+    /// 偏好里设置的原始间距（未做放不下的适配）。
+    private var rawSpacing: CGFloat { CGFloat(Settings.shared.dockSpacing) }
+    /// 实际间距：图标装不下时随图标一起等比缩小。
+    private var spacing: CGFloat { rawSpacing * fitScale }
     private let padding: CGFloat = 10
     private let stretch: CGFloat = 95
     private let handleInset: CGFloat = 10
@@ -79,13 +93,37 @@ final class DockView: NSView {
             : CGFloat(Settings.shared.panelThickness)
     }
 
-    /// Dock 正常状态（未放大）下的图标边长。背景厚度扣掉上下各 10pt 留白。
-    private var dockIconSize: CGFloat { max(24, thickness - 20) }
+    /// 背景厚度决定的原始图标边长，尚未考虑屏幕是否放得下。
+    private var rawDockIconSize: CGFloat { max(24, thickness - 20) }
+
+    /// 图标多到按原尺寸排不下时的缩放比例，同时作用于图标边长与间距。
+    /// 以「全部图标 1 倍排列 + 两侧留白」的总长为基准，超出可用长度就等比缩小。
+    private var fitScale: CGFloat {
+        let count = max(items.count, 1)
+        let raw = CGFloat(count) * (rawDockIconSize + rawSpacing) - rawSpacing + padding * 2
+        guard raw > usableAxisLength else { return 1 }
+        // 下限 0.3：图标再多也不压成看不见的小点。
+        return max(0.3, usableAxisLength / raw)
+    }
+
+    /// Dock 正常状态（未放大）下的图标边长，已含放不下时的缩小。
+    private var dockIconSize: CGFloat { rawDockIconSize * fitScale }
     /// 放大到极限时的边长，窗口要为它预留空间，否则图标会被窗口边缘裁掉。
     private var dockMaxIconSize: CGFloat { dockIconSize * maximumScale }
     /// Dock 窗口在厚度方向的长度：背景厚度 + 放大溢出区。
     var dockWindowCross: CGFloat { dockMaxIconSize + 20 }
-    private var panelIconSize: CGFloat { min(max(thickness - 24, 24), 48) }
+
+    /// 面板形态下未适配的图标边长与适配比例。
+    private var rawPanelIconSize: CGFloat { min(max(thickness - 24, 24), 48) }
+    private var panelFitScale: CGFloat {
+        let count = max(items.count, 1)
+        let ratio = Settings.shared.panelLengthRatio ?? 1
+        let usable = screenAxisLength * CGFloat(ratio) - 16
+        let raw = CGFloat(count) * (rawPanelIconSize + 14)
+        guard raw > usable, usable > 0 else { return 1 }
+        return max(0.3, usable / raw)
+    }
+    private var panelIconSize: CGFloat { rawPanelIconSize * panelFitScale }
 
     /// Dock 背景在视图坐标（isFlipped）中的矩形：窗口比它大出一截，用于容纳放大的图标。
     var dockBackgroundRect: CGRect {
@@ -203,12 +241,14 @@ final class DockView: NSView {
     // MARK: - Sizing
 
     /// 图标按 1 倍排列时的实际占用 + 两侧固定留白，Dock 默认长度严格贴合图标数。
+    /// 图标过多时尺寸已由 fitScale 缩小，这里再以屏幕可用长度封顶。
     private var staticDesiredLength: CGFloat {
         let count = max(items.count, 1)
-        return CGFloat(count) * (dockIconSize + spacing) - spacing + padding * 2
+        let length = CGFloat(count) * (dockIconSize + spacing) - spacing + padding * 2
+        return min(length, usableAxisLength)
     }
 
-    /// 计入实时缩放的内容长度。放大时窗口随之伸展，图标不会被裁切。
+    /// 计入实时缩放的内容长度。放大时窗口随之伸展，但不越过屏幕可用长度。
     private var currentDesiredLength: CGFloat {
         let count = max(items.count, 1)
         let scales = currentScales.count == items.count
@@ -216,7 +256,8 @@ final class DockView: NSView {
             : Array(repeating: 1, count: count)
         var total: CGFloat = 0
         for scale in scales { total += dockIconSize * scale + spacing }
-        return max(110, total - spacing + padding * 2)
+        let length = max(110, total - spacing + padding * 2)
+        return min(length, usableAxisLength)
     }
 
     /// 窗口位置变化后重新读取鼠标在视图中的坐标，避免缩放中心漂移。
@@ -278,11 +319,19 @@ final class DockView: NSView {
 
         var total: CGFloat = 0
         for scale in scales { total += base * scale + spacing }
-        var cursor = (axisLength - total) / 2 + spacing / 2
+        // 放大后总长若超过窗口可用绘制长度，等比收敛放大倍数，让每个图标
+        // 完整落在窗口内。图标多到必须靠 fitScale 缩小才能放下时，优先保证
+        // 全部显示，放大效果相应减弱。
+        let drawable = max(1, axisLength - padding * 2 + spacing)
+        let sumSizes = total - CGFloat(count) * spacing
+        let compress: CGFloat = (sumSizes > 0 && total > drawable)
+            ? max(0, (drawable - CGFloat(count) * spacing) / sumSizes)
+            : 1
+        var cursor = (axisLength - min(total, drawable)) / 2 + spacing / 2
 
         var rects: [CGRect] = []
         for scale in scales {
-            let size = base * scale
+            let size = base * scale * compress
             let rect: CGRect
             if horizontal {
                 // 贴屏幕底边对齐，放大时向上（窗口内）伸展
@@ -301,7 +350,7 @@ final class DockView: NSView {
 
     private func panelRects(count: Int, axisLength: CGFloat, crossLength: CGFloat, horizontal: Bool) -> [CGRect] {
         let icon = panelIconSize
-        let cell = icon + 14
+        let cell = icon + 14 * panelFitScale
         let total = CGFloat(count) * cell
         let start: CGFloat
         switch Settings.shared.panelAlignment {

@@ -61,6 +61,13 @@ final class WindowAvoidance {
                 height: height
             )
             guard isMaximized(frame, on: screen), frame.intersects(panel) else { continue }
+            // 网页视频全屏的窗口几何与普通最大化完全相同（贴齐 visibleFrame），
+            // 但它处于系统全屏，不该被内缩——内缩会让它既非整屏又不贴齐左右，
+            // 导致全屏检测失效、EdgeDock 在全屏视频上照常显示。交给系统全屏逻辑。
+            guard !AXFullScreenProbe.isFullScreen(pid: pid) else {
+                SystemDockController.shared.logEvent("跳过避让：pid=\(pid) 处于系统全屏")
+                continue
+            }
 
             let target = avoided(frame, panel: panel)
             guard !target.equalTo(frame) else { continue }

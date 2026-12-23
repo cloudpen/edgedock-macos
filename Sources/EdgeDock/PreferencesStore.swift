@@ -61,6 +61,7 @@ struct PreferencesSnapshot {
     var switcherHideSystemDock = false
     var minimizeToHide = true
     var windowAnimation = true
+    var launchAtLogin = false
     var screenCaptureAllowed = false
     var fixedApps: [AppEntry] = []
     var hiddenApps: [AppEntry] = []
@@ -72,6 +73,8 @@ final class PreferencesStore: ObservableObject {
     static let shared = PreferencesStore()
 
     @Published private(set) var snapshot = PreferencesSnapshot()
+    /// 开机启动设置失败时的提示（由设置面板展示）。
+    @Published var loginItemError: String?
 
     private var observers: [NSObjectProtocol] = []
 
@@ -114,6 +117,7 @@ final class PreferencesStore: ObservableObject {
         next.switcherHideSystemDock = settings.switcherHideSystemDock
         next.minimizeToHide = settings.minimizeToHide
         next.windowAnimation = settings.windowAnimation
+        next.launchAtLogin = LoginItemController.isEnabled
         next.screenCaptureAllowed = CGPreflightScreenCaptureAccess()
         next.fixedApps = settings.fixedAppPaths.map { AppEntry(path: $0) }
         next.hiddenApps = settings.hiddenAppPaths

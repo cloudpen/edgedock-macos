@@ -69,6 +69,23 @@ struct PreferencesView: View {
 
     private var behaviorSection: some View {
         SectionCard("行为") {
+            toggleRow("开机启动", isOn: launchAtLoginBinding)
+            hint("登录 Mac 后自动运行 EdgeDock，可在「系统设置 → 通用 → 登录项与扩展」中管理。")
+
+            Divider().padding(.vertical, 2)
+
+            if let loginItemError = store.loginItemError {
+                HStack(spacing: 8) {
+                    Text(loginItemError)
+                        .font(.system(size: 11))
+                        .foregroundColor(.orange)
+                    Button("重试") { store.loginItemError = nil; store.refresh() }
+                        .buttonStyle(.link)
+                        .font(.system(size: 11))
+                }
+                .padding(.leading, 1)
+            }
+
             toggleRow("自动隐藏", isOn: autoHideBinding)
             toggleRow("最大化时避开面板", isOn: avoidMaximizedBinding)
             toggleRow("悬停显示窗口缩略图", isOn: showPreviewsBinding)
@@ -264,6 +281,22 @@ struct PreferencesView: View {
 
     private var alignmentBinding: Binding<Settings.Alignment> {
         Binding(get: { snapshot.alignment }, set: { Settings.shared.panelAlignment = $0 })
+    }
+
+    private var launchAtLoginBinding: Binding<Bool> {
+        Binding(
+            get: { snapshot.launchAtLogin },
+            set: { enabled in
+                do {
+                    try LoginItemController.setEnabled(enabled)
+                    store.loginItemError = nil
+                } catch {
+                    store.loginItemError = "开机启动设置失败：\(error.localizedDescription)"
+                }
+                // 以系统实际状态为准回读，避免开关显示与真实登录项不一致。
+                store.refresh()
+            }
+        )
     }
 
     private var autoHideBinding: Binding<Bool> {
